@@ -21,7 +21,7 @@ describe('inventory', () => {
   });
   it('a swing hits exactly once, at the strike frame, not on the press', () => {
     const w = mk(); w.give('katana');
-    for (let i = 0; i < 30; i++) w.update(1 / 60, ctx, null); // finish the draw
+    for (let i = 0; i < 60; i++) w.update(1 / 60, ctx, null); // finish the draw (out of the saya)
     expect(w.use()).toBe(true);
     const hits: number[] = [];
     for (let i = 0; i < 60; i++) { const e = w.update(1 / 60, ctx, null); if (e && e !== 'throw') hits.push(i); }
@@ -45,7 +45,7 @@ describe('inventory', () => {
       w.select(slot);
       for (let k = 0; k < 4; k++) {
         w.use();
-        for (let i = 0; i < 60; i++) { w.update(1 / 60, { ...ctx, speed: k * 3, gait: i * 0.3 }, null); const t = w.handTargets()!; expect(Number.isFinite(t.right.x + t.right.y + t.right.z + t.blade.x)).toBe(true); expect(t.blade.length()).toBeCloseTo(1, 3); }
+        for (let i = 0; i < 60; i++) { w.update(1 / 60, { ...ctx, speed: k * 3, gait: i * 0.3 }, null); const t = w.handTargets(); if (!t) continue; expect(Number.isFinite(t.right.x + t.right.y + t.right.z + t.blade.x)).toBe(true); expect(t.blade.length()).toBeCloseTo(1, 3); }
       }
     }
   });

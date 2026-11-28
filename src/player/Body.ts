@@ -240,6 +240,19 @@ class SculptedHand implements HandLike {
     const z1 = tip.getWorldPosition(new THREE.Vector3()).z;
     this.sign = z1 < z0 ? 1 : -1;
     this.bend(this.fingers[1][0], 0);
+    // the thumb's bone frame is twisted: find the axis that swings its tip in across the palm (-Z, toward the fingers)
+    const tTip = this.thumb[2], at = () => { this.group.updateMatrixWorld(true); return this.group.worldToLocal(tTip.getWorldPosition(new THREE.Vector3())); };
+    const t0 = at(); let best = -Infinity;
+    for (const ax of [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 0, -1)]) {
+      this.thumb[0].quaternion.copy(this.rest.get(this.thumb[0])!).multiply(new THREE.Quaternion().setFromAxisAngle(ax, 0.6));
+      const d = at().sub(t0), score = -d.z + 0.5 * d.y;
+      if (score > best) { best = score; this.thumbAxis.copy(ax); }
+    }
+    this.thumb[0].quaternion.copy(this.rest.get(this.thumb[0])!);
+  }
+  private thumbAxis = new THREE.Vector3(1, 0, 0);
+  private bendThumb(b: THREE.Bone, a: number) {
+    b.quaternion.copy(this.rest.get(b)!).multiply(new THREE.Quaternion().setFromAxisAngle(this.thumbAxis, a));
   }
   private bend(b: THREE.Bone, a: number) {
     b.quaternion.copy(this.rest.get(b)!).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), a * this.sign));
@@ -250,7 +263,7 @@ class SculptedHand implements HandLike {
       const cc = c * (0.88 + f * 0.06);
       this.bend(this.fingers[f][0], cc * 1.3); this.bend(this.fingers[f][1], cc * 1.55); this.bend(this.fingers[f][2], cc * 1.05);
     }
-    this.bend(this.thumb[0], 0.25 + c * 0.45); this.bend(this.thumb[1], c * 0.6); this.bend(this.thumb[2], c * 0.75);
+    this.bendThumb(this.thumb[0], 0.1 + c * 0.6); this.bend(this.thumb[1], c * 0.5); this.bend(this.thumb[2], c * 0.6);
   }
 }
 
@@ -332,7 +345,19 @@ export class RunnerBody {
    * Held item (first person): view-space targets for the gripping hand(s) and the blade direction,
    * set every frame by the weapon animation. Ignored during moves that need the hands (climb, hang...).
    */
-  held: { right: THREE.Vector3; left: THREE.Vector3 | null; blade: THREE.Vector3; stiff: number } | null = null;
+  held: { right: THREE.Vector3; left: THREE.Vector3 | null; blade: THREE.Vector3; stiff: number; palm?: THREE.Vector3; fingers?: THREE.Vector3; leftOnSaya?: boolean; force?: boolean } | null = null;
+  /**
+   * Where the katana's saya hangs (world): on the left hip, worn edge-up, mouth just forward of the
+   * hip with the handle across the front of the belly, the scabbard running back and down past the
+   * thigh. Follows the pelvis, so it moves with every stride, vault and roll.
+   */
+  sayaMount = new THREE.Matrix4();
+  private static SAYA_LOCAL = (() => {
+    const y = new THREE.Vector3(-0.32, -0.42, 0.85).normalize();            // into the scabbard: back, down, slightly out
+    const z = new THREE.Vector3(0, 1, 0).addScaledVector(y, -y.y).normalize(); // edge up
+    const x = new THREE.Vector3().crossVectors(y, z);
+    return new THREE.Matrix4().makeBasis(x, y, z).setPosition(-0.04, 0.16, -0.17);
+  })();
   /** where the right hand really is (view space) after the spring and IK: the weapon attaches here */
   rightHandView = new THREE.Vector3();
 
@@ -496,6 +521,8 @@ export class RunnerBody {
     if (st === PState.Hang) pelvis.y = d.ledgeY - 1.05;
     this.hips.position.copy(pelvis);
     this.hips.rotation.set(0, this.bodyYaw, 0);
+    this.hips.updateMatrix();
+    this.sayaMount.multiplyMatrices(this.hips.matrix, RunnerBody.SAYA_LOCAL);
     this.torso.position.copy(pelvis).addScaledVector(up, 0.03);
     this.torso.rotation.set(-lean, this.bodyYaw, 0, 'YXZ');
     if (this.head) {
@@ -791,13 +818,18 @@ export class RunnerBody {
       }
       // holding a weapon: the animation drives the gripping hand(s) on the ground, in the air and in slides
       const H = this.held;
-      if (H && (st === PState.Ground || st === PState.Air || st === PState.Slide || st === PState.Grapple) && (s > 0 || H.left)) {
+      if (H && (H.force || st === PState.Ground || st === PState.Air || st === PState.Slide || st === PState.Grapple) && (s > 0 || H.left)) {
         target = (s > 0 ? H.right : H.left!).clone();
-        stiff = H.stiff; curl = 0.97;
-        // fist around the grip: fingers wrap across the handle, knuckles forward
-        const bv = H.blade.clone().transformDirection(view);
-        const across = V().crossVectors(V().setFromMatrixColumn(view, 0), bv).normalize(); // perpendicular to the handle
-        if (across.lengthSq() > 0.5) fingerDir = across;
+        stiff = H.stiff; curl = s < 0 && H.leftOnSaya ? 0.75 : 0.97;
+        if (H.palm && H.fingers && !(s < 0 && H.leftOnSaya)) {
+          // the grip comes from the weapon: palm toward the handle, fingers across it so they wrap round it when curled
+          palmN = H.palm.clone().transformDirection(view);
+          fingerDir = H.fingers.clone().transformDirection(view).multiplyScalar(s);
+        } else {
+          const bv = H.blade.clone().transformDirection(view);
+          const across = V().crossVectors(V().setFromMatrixColumn(view, 0), bv).normalize();
+          if (across.lengthSq() > 0.5) fingerDir = across;
+        }
         pole = new THREE.Vector3(0.7 * s, -0.8, 0.2);
       }
       // landing: brace

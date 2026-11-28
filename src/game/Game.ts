@@ -1009,17 +1009,19 @@ export class Game {
     // holding a weapon: its animation drives the arms; it goes away for climbs, hangs and other hand-on moves
     const armed = (this.nightRun || !!this.story) && !!this.weapons.held;
     const holdOk = armed && (p.state === PState.Ground || p.state === PState.Air || p.state === PState.Slide);
-    this.body.held = holdOk ? this.weapons.handTargets() : null;
+    const targets = armed ? this.weapons.handTargets() : null;
+    this.body.held = targets && (holdOk || targets.force) ? targets : null;
     // grappling: the right arm reaches along the rope toward the hook / anchor
     const gEnd = p.hook ?? (p.state === PState.Grapple ? p.grapple : null);
-    if (gEnd) {
+    if (gEnd && !targets?.force) { // (a katana being put away keeps the hand until it's seated)
       const inv = this.r.camera.matrixWorldInverse;
       const dirV = new THREE.Vector3(gEnd.x, gEnd.y, gEnd.z).applyMatrix4(inv).normalize();
       const right = new THREE.Vector3(0.19, -0.25, 0.13).addScaledVector(dirV, 0.5);
       this.body.held = { right, left: p.hook ? null : right.clone().add(new THREE.Vector3(-0.1, -0.12, 0.08)), blade: dirV, stiff: 45 };
     }
     this.body.update(dt, p, this.r.camera.matrixWorld, this.rig.eyePos, this.feetInterp);
-    this.weapons.attach(this.body.rightHandView, holdOk && !gEnd);
+    this.weapons.setFrames(this.body.sayaMount, this.r.camera.matrixWorld); // this frame's hip: a sheathed sword never lags the body
+    this.weapons.attach(this.body.rightHandView, (holdOk || !!targets?.force) && (!gEnd || !!targets?.force));
     // PB ghost
     if (this.raceGhost && this.mode === 'trial') {
       this.raceGhost.seek(this.trialTime);
@@ -1084,6 +1086,10 @@ export class Game {
     let kick = f.kickOnly && alive;
     if (f.kickPressed && alive) { if (W.use()) this.audio.playUi('whoosh', W.held?.kind === 'pipe' ? 0.35 : 0.5); else kick = true; }
     const cam = this.r.camera, look = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+    // moves that need both hands put a drawn katana away first (a quick sheathe, hands on the sword)
+    const handsOn = p.state === PState.WallClimb || p.state === PState.Hang || p.state === PState.Traverse || p.state === PState.Pipe || p.state === PState.Zip || p.state === PState.Grapple || !!p.hook;
+    if (handsOn && W.held?.kind === 'katana' && (W.kState === 'ready' || W.kState === 'drawing')) W.sheathe(true);
+    W.setFrames(this.body.sayaMount, cam.matrixWorld);
     const ev = W.update(dt, { speed: p.hSpeed, gait: p.gaitPhase, airborne: !p.grounded, eye: cam.position.clone(), look }, this.nightRun ? this.horde : null);
     if (ev && ev !== 'throw' && this.nightRun) {
       // the strike frame: running, sliding or falling strikes cut deeper and push harder
